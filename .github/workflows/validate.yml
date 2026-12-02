@@ -1,0 +1,62 @@
+name: Mod compilation
+on:
+  pull_request:
+  push:
+    branches: [master]
+  merge_group:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  compile:
+    name: KSP 1.12.5 mod compilation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.114'
+      - name: Install .NET Framework reference assemblies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mono-devel
+      - name: Fetch and verify compile-time references
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ksts-references/game"
+          cd "$RUNNER_TEMP/ksts-references"
+          fetch() {
+            local url="$1" digest="$2" archive="${1##*/}"
+            curl --fail --location --retry 2 --max-time 120 --silent --show-error --output "$archive" "$url"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
+            unzip -oq "$archive" -d game
+          }
+          # KSPLibs contains stripped API assemblies, not the playable game.
+          fetch 'https://raw.githubusercontent.com/KSPModdingLibs/KSPLibs/529db6956a70a9e4fc0591382ff0fe4f55d96010/KSP-1.12.5.zip' \
+            '144a73888645e4ec62af9cc0354d96a3b175bd694f2f463e5699ca391259b033'
+          fetch 'https://github.com/linuxgurugamer/ClickThroughBlocker/releases/download/2.1.10.23/ClickThroughBlocker-1.12.5-2.1.10.23.zip' \
+            '83bf6c3556a7d2c46634260100a535f1ccda99f83fc999c846b45a93c6369e3e'
+          fetch 'https://github.com/linuxgurugamer/ToolbarControl/releases/download/0.1.9.15/ToolbarControl-1.12.5-0.1.9.15.zip' \
+            '55507448ca506a52539d2b3fa543c2fe97373a39d3bcc34554c3d71bab24d125'
+          fetch 'https://github.com/linuxgurugamer/SpaceTuxLibrary/releases/download/0.0.9.1/SpaceTuxLibrary-1.12.5-0.0.9.1.zip' \
+            '55c0b5a1b5c0ecc4e3354caad9d12924bde0f786b8a56e31249570f5fc817c5d'
+      - name: Compile the existing mod project
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ksts-references"
+          dotnet msbuild Source/KSTS.csproj -nologo -verbosity:minimal \
+            -p:Configuration=Release -p:KSPDIR="$work/game" \
+            -p:PreBuildEvent= -p:PostBuildEvent= \
+            -p:FrameworkPathOverride=/usr/lib/mono/4.7.2-api \
+            -p:TargetFrameworkRootPath=/usr/lib/mono/xbuild-frameworks/ \
+            -p:AutomaticallyUseReferenceAssemblyPackages=false \
+            -p:OutputPath="$work/output/" -p:IntermediateOutputPath="$work/obj/"
+          test -s "$work/output/KSTS.dll"
